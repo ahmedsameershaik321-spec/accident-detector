@@ -6,6 +6,9 @@ from types import ModuleType, SimpleNamespace
 import tempfile
 from unittest.mock import patch
 
+import numpy as np
+from streamlit.testing.v1 import AppTest
+
 from streamlit_app import (
     _cleanup_result_files,
     _save_uploaded_checkpoint,
@@ -23,6 +26,7 @@ from video_accident_tracker import (
     analyze_video,
     draw_frame_annotations,
     _load_yolo,
+    vehicles_in_candidate_region,
 )
 
 
@@ -60,6 +64,59 @@ class FakeImage:
 
 
 class VideoAccidentTrackerTests(unittest.TestCase):
+    def test_annotated_download_fragment_does_not_rerender_source_video(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source_path = Path(directory) / "source.mp4"
+            source_path.write_bytes(b"test video")
+            frames_path = Path(directory) / "frames.json"
+            frames_path.write_text("[]", encoding="utf-8")
+            app = AppTest.from_file(
+                str(Path(__file__).with_name("streamlit_app.py"))
+            )
+            app.session_state["video_review_result"] = {
+                "source_video_path": str(source_path),
+                "analysis_frames_path": str(frames_path),
+                "video_mime_type": "video/mp4",
+                "source_name": "source.mp4",
+                "rows": [],
+                "summary": {
+                    "frames_processed": 1,
+                    "accident_candidate_frames": 1,
+                    "tracked_object_detections": 0,
+                    "frame_stride": 1,
+                    "video_frames_decoded": 1,
+                },
+                "profile": "Fast",
+            }
+
+            def write_fake_annotated_video(
+                video_path,
+                analysis_frames,
+                output_path,
+                *,
+                progress_callback=None,
+            ):
+                output_path.write_bytes(b"test annotated video")
+
+            try:
+                with patch(
+                    "video_accident_tracker.annotate_video",
+                    side_effect=write_fake_annotated_video,
+                ):
+                    app.run()
+                    self.assertFalse(app.exception)
+                    self.assertEqual(len(app.get("video")), 1)
+
+                    app.button(key="generate_annotated_video").click().run()
+
+                    self.assertFalse(app.exception)
+                    self.assertEqual(len(app.get("video")), 1)
+                    self.assertEqual(len(app.download_button), 1)
+            finally:
+                _cleanup_result_files(
+                    app.session_state["video_review_result"]
+                )
+
     def test_cleanup_removes_review_assets_from_result_state(self):
         with tempfile.TemporaryDirectory() as directory:
             paths = {
@@ -92,6 +149,68 @@ class VideoAccidentTrackerTests(unittest.TestCase):
 
         self.assertEqual(checkpoint_path.name, "road-user-epoch90.pt")
         self.assertEqual(checkpoint_contents, b"checkpoint")
+
+    def test_candidate_vehicle_association_includes_overlapping_boxes(self):
+        frame_data = {
+            "event_status": "ACCIDENT_CANDIDATE",
+            "accident_detections": [
+                {
+                    "label": "Accident",
+                    "confidence": 0.88,
+                    "bbox_xyxy": [0, 0, 40, 40],
+                },
+                {
+                    "label": "Accident",
+                    "confidence": 0.3,
+                    "bbox_xyxy": [50, 50, 100, 100],
+                },
+            ],
+            "tracked_objects": [
+                {
+                    "label": "car",
+                    "track_id": 1,
+                    "confidence": 0.9,
+                    "bbox_xyxy": [10, 10, 30, 30],
+                },
+                {
+                    "label": "car",
+                    "track_id": 2,
+                    "confidence": 0.9,
+                    "bbox_xyxy": [39, 5, 65, 30],
+                },
+                {
+                    "label": "car",
+                    "track_id": 3,
+                    "confidence": 0.9,
+                    "bbox_xyxy": [60, 60, 80, 80],
+                },
+                {
+                    "label": "car",
+                    "track_id": 4,
+                    "confidence": 0.3,
+                    "bbox_xyxy": [10, 10, 30, 30],
+                },
+                {
+                    "label": "truck",
+                    "track_id": None,
+                    "confidence": 0.9,
+                    "bbox_xyxy": [10, 10, 30, 30],
+                },
+                {
+                    "label": "car",
+                    "track_id": 6,
+                    "confidence": 0.9,
+                    "bbox_xyxy": [110, 110, 130, 130],
+                },
+            ],
+        }
+
+        relevant_vehicles = vehicles_in_candidate_region(frame_data)
+
+        self.assertEqual(
+            [vehicle["track_id"] for vehicle in relevant_vehicles],
+            [1, 2, 3, 4, None],
+        )
 
     def test_yolo_loader_resolves_local_pt_suffix(self):
         class FakeYOLO:
@@ -477,19 +596,22 @@ class VideoAccidentTrackerTests(unittest.TestCase):
 
         draw_frame_annotations(FakeImage(), frame_data, drawing)
 
-        self.assertEqual(len(drawing.rectangles), 4)
+        self.assertEqual(len(drawing.rectangles), 5)
         self.assertEqual(
             drawing.rectangles[0],
-            ((10, 10), (40, 40), SEVERITY_COLORS["SEVERE"], 3),
+            ((5, 5), (50, 50), SEVERITY_COLORS["SEVERE"], 2),
         )
-        self.assertEqual(drawing.rectangles[0][2], SEVERITY_COLORS["SEVERE"])
-        self.assertIn("CAR #12 | 0.91", drawing.labels)
+        self.assertEqual(
+            drawing.rectangles[1],
+            ((10, 10), (40, 40), (220, 230, 235), 1),
+        )
+        self.assertEqual(len(drawing.labels), 4)
         self.assertIn("ACCIDENT CANDIDATE | SEVERE", drawing.labels)
         self.assertIn(
             "SEVERE ACCIDENT | 00:00:01.234 | 0.80",
             drawing.labels,
         )
-        self.assertFalse(any("TRUCK" in label or "PERSON" in label for label in drawing.labels))
+        self.assertFalse(any("CAR #" in label for label in drawing.labels))
 
         ordinary_drawing = FakeDrawing()
         draw_frame_annotations(
@@ -525,12 +647,19 @@ class VideoAccidentTrackerTests(unittest.TestCase):
         draw_frame_annotations(
             FakeImage(),
             {
-                "tracked_objects": [],
                 "accident_detections": [
                     {
                         "bbox_xyxy": [10, 10, 100, 100],
                         "label": "Accident",
                         "confidence": 0.88,
+                    }
+                ],
+                "tracked_objects": [
+                    {
+                        "bbox_xyxy": [20, 20, 80, 80],
+                        "label": "car",
+                        "track_id": 3,
+                        "confidence": 0.91,
                     }
                 ],
                 "event_status": "ACCIDENT_CANDIDATE",
@@ -540,15 +669,19 @@ class VideoAccidentTrackerTests(unittest.TestCase):
             drawing,
         )
 
-        self.assertEqual(len(drawing.rectangles), 3)
-        self.assertEqual(drawing.rectangles[1][2], ACCIDENT_CANDIDATE_COLOR)
+        self.assertEqual(len(drawing.rectangles), 5)
+        self.assertEqual(drawing.rectangles[0][2], ACCIDENT_CANDIDATE_COLOR)
+        self.assertEqual(len(drawing.labels), 4)
         self.assertIn("ACCIDENT CANDIDATE | UNKNOWN", drawing.labels)
         self.assertIn("ACCIDENT | 00:00:02.500 | 0.88", drawing.labels)
 
     def test_annotated_video_writes_each_frame_and_releases_handles(self):
         class FakeCapture:
             def __init__(self):
-                self.images = [FakeImage(), FakeImage()]
+                self.images = [
+                    np.zeros((300, 640, 3), dtype=np.uint8)
+                    for _ in range(2)
+                ]
                 self.index = 0
                 self.released = False
 
@@ -571,16 +704,15 @@ class VideoAccidentTrackerTests(unittest.TestCase):
         class FakeWriter:
             def __init__(self):
                 self.images = []
-                self.released = False
+                self.closed = False
 
-            def isOpened(self):
-                return True
-
-            def write(self, image):
+            def send(self, image):
+                if image is None:
+                    return
                 self.images.append(image)
 
-            def release(self):
-                self.released = True
+            def close(self):
+                self.closed = True
 
         class FakeDrawing:
             FONT_HERSHEY_SIMPLEX = 0
@@ -598,20 +730,26 @@ class VideoAccidentTrackerTests(unittest.TestCase):
         writer_settings = {}
         fake_cv2.VideoCapture = lambda path: capture
 
-        def create_writer(path, codec, fps, size):
+        def create_writer(path, size, **settings):
             writer_settings.update(
-                {"path": path, "codec": codec, "fps": fps, "size": size}
+                {"path": path, "size": size, **settings}
             )
             return writer
 
-        fake_cv2.VideoWriter = create_writer
-        fake_cv2.VideoWriter_fourcc = lambda *args: "".join(args)
         fake_cv2.CAP_PROP_FPS = 1
         fake_cv2.CAP_PROP_FRAME_COUNT = 2
+        fake_imageio_ffmpeg = ModuleType("imageio_ffmpeg")
+        fake_imageio_ffmpeg.write_frames = create_writer
         progress_updates = []
         with tempfile.TemporaryDirectory() as directory:
             output_path = Path(directory) / "annotated.webm"
-            with patch.dict(sys.modules, {"cv2": fake_cv2}):
+            with patch.dict(
+                sys.modules,
+                {
+                    "cv2": fake_cv2,
+                    "imageio_ffmpeg": fake_imageio_ffmpeg,
+                },
+            ):
                 annotate_video(
                     Path(directory) / "input.mp4",
                     [
@@ -646,10 +784,85 @@ class VideoAccidentTrackerTests(unittest.TestCase):
                 )
 
         self.assertEqual(len(writer.images), 2)
-        self.assertEqual(writer_settings["codec"], "VP80")
+        self.assertEqual(writer_settings["codec"], "libvpx")
+        self.assertEqual(writer_settings["quality"], 9)
+        self.assertEqual(writer_settings["pix_fmt_in"], "bgr24")
+        self.assertEqual(writer_settings["output_params"], [
+            "-deadline",
+            "realtime",
+            "-cpu-used",
+            "5",
+        ])
         self.assertEqual(progress_updates[-1], (2, 2))
-        self.assertTrue(writer.released)
+        self.assertTrue(writer.closed)
         self.assertTrue(capture.released)
+
+    def test_annotated_video_encodes_decodable_webm(self):
+        import cv2
+        import imageio_ffmpeg
+
+        with tempfile.TemporaryDirectory() as directory:
+            source_path = Path(directory) / "source.webm"
+            output_path = Path(directory) / "annotated.webm"
+            source_writer = imageio_ffmpeg.write_frames(
+                source_path,
+                (320, 180),
+                pix_fmt_in="bgr24",
+                fps=10,
+                quality=5,
+                codec="libvpx",
+                macro_block_size=1,
+                ffmpeg_log_level="error",
+                output_params=["-deadline", "realtime", "-cpu-used", "8"],
+            )
+            source_writer.send(None)
+            for value in (0, 60, 120):
+                source_writer.send(
+                    np.full((180, 320, 3), value, dtype=np.uint8)
+                )
+            source_writer.close()
+
+            annotate_video(
+                source_path,
+                [
+                    {
+                        "frame_index": index,
+                        "tracked_objects": [
+                            {
+                                "bbox_xyxy": [110, 60, 190, 120],
+                                "label": "car",
+                                "track_id": 1,
+                                "confidence": 0.9,
+                            }
+                        ],
+                        "accident_detections": [
+                            {
+                                "bbox_xyxy": [100, 50, 200, 130],
+                                "label": "Accident",
+                                "confidence": 0.9,
+                            }
+                        ],
+                        "event_status": "ACCIDENT_CANDIDATE",
+                        "severity": "UNKNOWN",
+                        "timestamp_seconds": index / 10,
+                    }
+                    for index in range(3)
+                ],
+                output_path,
+            )
+
+            capture = cv2.VideoCapture(str(output_path))
+            decoded_frame_stds = []
+            while True:
+                ok, image = capture.read()
+                if not ok:
+                    break
+                self.assertEqual(image.shape[:2], (180, 320))
+                decoded_frame_stds.append(float(image.std()))
+            capture.release()
+
+        self.assertEqual(len(decoded_frame_stds), 3)
+        self.assertTrue(all(frame_std > 10.0 for frame_std in decoded_frame_stds))
 
     def test_candidate_annotations_require_browser_compatible_webm_output(self):
         frame = {
@@ -666,6 +879,178 @@ class VideoAccidentTrackerTests(unittest.TestCase):
                 [frame],
                 Path("annotated.mp4"),
             )
+
+    def test_uploaded_image_is_decoded_or_rejected_with_clear_error(self):
+        from streamlit_app import _decode_uploaded_image
+
+        with self.assertRaisesRegex(AnalysisError, "Could not decode"):
+            _decode_uploaded_image(b"not an image")
+
+    def test_missing_bundled_model_prompts_for_checkpoint_upload(self):
+        app = AppTest.from_file(
+            str(Path(__file__).with_name("streamlit_app.py"))
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            missing_model = Path(directory) / "missing-accident-model.pt"
+            with patch(
+                "video_accident_tracker.DEFAULT_EVENT_MODEL",
+                missing_model,
+            ):
+                app.run()
+
+        self.assertFalse(app.exception)
+        self.assertEqual(len(app.checkbox), 0)
+        self.assertTrue(
+            any(
+                "No bundled accident model is installed" in element.value
+                for element in app.info
+            )
+        )
+        self.assertIsNotNone(
+            app.file_uploader(key="uploaded_event_model")
+        )
+
+    def test_image_analysis_uses_prediction_without_cross_image_tracking(self):
+        vehicle_model = FakeModel(
+            {2: "car"},
+            [result(FakeBoxes([[10, 10, 50, 50]], [0.9], [2]))],
+        )
+
+        analysis = analyze_frames(
+            [VideoFrame(0, 0.0, object())],
+            vehicle_model,
+            track_road_users=False,
+        )
+
+        self.assertEqual(vehicle_model.calls[0][0], "predict")
+        self.assertIsNone(analysis["frames"][0]["tracked_objects"][0]["track_id"])
+
+    def test_image_upload_renders_annotated_preview_and_classification(self):
+        import cv2
+
+        image = np.full((180, 320, 3), 110, dtype=np.uint8)
+        encoded, image_buffer = cv2.imencode(".png", image)
+        self.assertTrue(encoded)
+        vehicle_model = FakeModel(
+            {2: "car"},
+            [result(FakeBoxes([[70, 60, 180, 130]], [0.92], [2], [4]))],
+        )
+        event_model = FakeModel(
+            {0: "severe_accident"},
+            [result(FakeBoxes([[50, 40, 200, 150]], [0.9], [0]))],
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            app = AppTest.from_file(
+                str(Path(__file__).with_name("streamlit_app.py"))
+            )
+            try:
+                with patch(
+                    "video_accident_tracker._load_yolo",
+                    side_effect=[vehicle_model, event_model],
+                ):
+                    app.run()
+                    app.segmented_control(key="media_type").set_value(
+                        "Image"
+                    ).run()
+                    app.file_uploader(key="uploaded_media").upload(
+                        "road-scene.png",
+                        image_buffer.tobytes(),
+                    ).run()
+                    app.file_uploader(key="uploaded_event_model").upload(
+                        "accident.pt",
+                        b"test checkpoint",
+                    ).run()
+                    app.button(key="analyze_media").click().run()
+
+                    self.assertFalse(app.exception)
+                    self.assertEqual(len(app.get("image")), 2)
+                    self.assertEqual(len(app.download_button), 1)
+                    self.assertIn(
+                        ("Model severity", "SEVERE"),
+                        [(metric.label, metric.value) for metric in app.metric],
+                    )
+                    self.assertEqual(len(app.dataframe), 1)
+                    self.assertEqual(
+                        app.session_state["image_review_results"]["items"][0][
+                            "frame"
+                        ]["severity"],
+                        "SEVERE",
+                    )
+                    self.assertEqual(
+                        app.session_state["image_review_results"]["items"][0][
+                            "frame"
+                        ]["event_status"],
+                        "ACCIDENT_CANDIDATE",
+                    )
+            finally:
+                if "video_review_result" in app.session_state:
+                    _cleanup_result_files(
+                        app.session_state["video_review_result"]
+                    )
+
+    def test_image_batch_renders_grid_and_individual_downloads(self):
+        import cv2
+
+        image = np.full((180, 320, 3), 110, dtype=np.uint8)
+        encoded, image_buffer = cv2.imencode(".png", image)
+        self.assertTrue(encoded)
+        vehicle_model = FakeModel(
+            {2: "car"},
+            [
+                result(FakeBoxes([[70, 60, 180, 130]], [0.92], [2])),
+                result(FakeBoxes([[75, 65, 185, 135]], [0.91], [2])),
+            ],
+        )
+        event_model = FakeModel(
+            {0: "severe_accident"},
+            [
+                result(FakeBoxes([[50, 40, 200, 150]], [0.9], [0])),
+                result(FakeBoxes([[55, 45, 205, 155]], [0.88], [0])),
+            ],
+        )
+        app = AppTest.from_file(
+            str(Path(__file__).with_name("streamlit_app.py"))
+        )
+
+        try:
+            with patch(
+                "video_accident_tracker._load_yolo",
+                side_effect=[vehicle_model, event_model],
+            ):
+                app.run()
+                app.segmented_control(key="media_type").set_value("Image").run()
+                uploader = app.file_uploader(key="uploaded_media")
+                uploader.upload("invalid.png", b"not an image")
+                uploader.upload("road-scene-1.png", image_buffer.tobytes())
+                uploader.upload("road-scene-2.png", image_buffer.tobytes()).run()
+                app.file_uploader(key="uploaded_event_model").upload(
+                    "accident.pt",
+                    b"test checkpoint",
+                ).run()
+                app.button(key="analyze_media").click().run(timeout=10)
+
+                self.assertFalse(app.exception)
+                result_items = app.session_state["image_review_results"]["items"]
+                self.assertEqual(len(result_items), 3)
+                self.assertEqual(
+                    [
+                        item["source_name"]
+                        for item in result_items
+                    ],
+                    ["invalid.png", "road-scene-1.png", "road-scene-2.png"],
+                )
+                self.assertIn("error", result_items[0])
+                self.assertEqual(len(app.get("image")), 2)
+                self.assertEqual(len(app.download_button), 2)
+                self.assertEqual(
+                    [call[0] for call in vehicle_model.calls],
+                    ["predict", "predict"],
+                )
+        finally:
+            if "video_review_result" in app.session_state:
+                _cleanup_result_files(app.session_state["video_review_result"])
 
     def test_video_with_no_candidates_is_copied_without_reencoding(self):
         frame = {
@@ -693,10 +1078,13 @@ class VideoAccidentTrackerTests(unittest.TestCase):
                     output_path.with_suffix(".webm"),
                 )
 
-    def test_sparse_analysis_annotations_keep_original_video_frames(self):
+    def test_sparse_annotations_hold_through_brief_gaps_then_clear(self):
         class FakeCapture:
             def __init__(self):
-                self.images = [FakeImage() for _ in range(5)]
+                self.images = [
+                    np.zeros((300, 640, 3), dtype=np.uint8)
+                    for _ in range(15)
+                ]
                 self.index = 0
 
             def isOpened(self):
@@ -719,13 +1107,12 @@ class VideoAccidentTrackerTests(unittest.TestCase):
             def __init__(self):
                 self.images = []
 
-            def isOpened(self):
-                return True
-
-            def write(self, image):
+            def send(self, image):
+                if image is None:
+                    return
                 self.images.append(image)
 
-            def release(self):
+            def close(self):
                 pass
 
         class FakeDrawing:
@@ -745,54 +1132,62 @@ class VideoAccidentTrackerTests(unittest.TestCase):
         writer = FakeWriter()
         drawing = FakeDrawing()
         drawing.VideoCapture = lambda path: capture
-        drawing.VideoWriter = lambda path, codec, fps, size: writer
-        drawing.VideoWriter_fourcc = lambda *args: 0
         drawing.CAP_PROP_FPS = 1
+        fake_imageio_ffmpeg = ModuleType("imageio_ffmpeg")
+        fake_imageio_ffmpeg.write_frames = (
+            lambda path, size, **settings: writer
+        )
 
         with tempfile.TemporaryDirectory() as directory:
-            with patch.dict(sys.modules, {"cv2": drawing}):
+            with patch.dict(
+                sys.modules,
+                {
+                    "cv2": drawing,
+                    "imageio_ffmpeg": fake_imageio_ffmpeg,
+                },
+            ):
                 annotate_video(
                     Path(directory) / "input.mp4",
                     [
                         {
-                            "frame_index": 0,
-                            "tracked_objects": [],
-                            "accident_detections": [
+                            "frame_index": frame_index,
+                            "tracked_objects": [
                                 {
                                     "bbox_xyxy": [10, 10, 40, 40],
+                                    "label": "car",
+                                    "track_id": 12,
+                                    "confidence": 0.9,
+                                }
+                            ],
+                            "accident_detections": [
+                                {
+                                    "bbox_xyxy": [5, 5, 45, 45],
                                     "label": "Accident",
                                     "confidence": 0.88,
                                 }
                             ],
                             "event_status": "ACCIDENT_CANDIDATE",
                             "severity": "UNKNOWN",
-                            "timestamp_seconds": 0.0,
-                        },
-                        {
-                            "frame_index": 3,
-                            "tracked_objects": [],
-                            "accident_detections": [],
-                            "event_status": "NO_EVENT_DETECTION",
-                            "severity": "UNKNOWN",
-                            "timestamp_seconds": 0.3,
-                        },
+                            "timestamp_seconds": frame_index / 10,
+                        }
+                        for frame_index in (0, 5, 12)
                     ],
                     Path(directory) / "annotated.webm",
                 )
 
-        self.assertEqual(len(writer.images), 5)
-        self.assertEqual(len(drawing.rectangles), 6)
+        self.assertEqual(len(writer.images), 15)
+        self.assertEqual(len(drawing.rectangles), 65)
         annotated_images = {id(item[0]) for item in drawing.rectangles}
         self.assertTrue(
             all(
                 id(writer.images[index]) in annotated_images
-                for index in (0, 1)
+                for index in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14)
             )
         )
         self.assertFalse(
             any(
                 id(writer.images[index]) in annotated_images
-                for index in (2, 3, 4)
+                for index in (10, 11)
             )
         )
 

@@ -15,24 +15,33 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m streamlit run streamlit_app.py
 ```
 
-Open `http://localhost:8501`. Upload a video, choose a road-user model, and
-upload a trusted accident-detection `.pt` checkpoint. The road-user model
-defaults to `yolo26n.pt`; Ultralytics may download it the first time it is
-selected. An accident model is not included in this repository.
+Open `http://localhost:8501`. Choose Video or Image, upload the road media,
+select a road-user model, and upload a trusted accident-detection `.pt`
+checkpoint. Upload one image or a batch of up to 20 images (20 MB each, 100 MB
+combined; 40 megapixels per image). Batch previews appear in a grid, with a
+separate full-resolution PNG download for each successful image. The road-user
+model defaults to `yolo26n.pt`; Ultralytics may download it the first time it
+is selected. An accident model is not included in this repository.
 
 To use a local accident model instead of uploading it each run, place it at
-`models\accident_yolov8n-negative-best.pt`. Model files are excluded from Git
-by `.gitignore`. Alternatively, use **Use bundled accident model** when that
-file exists, or upload the event checkpoint in the web interface. Accepted
-labels include `accident`, `crash`, `collision`, accident-evaluator classes
-such as `detected-injury`, `fire`, and `smoke`, and supported severity labels.
-Only use checkpoints from sources you trust.
+`models\accident_yolov8n-negative-best.pt`. Model files are excluded from Git,
+so no accident model is included in this repository. The web interface offers
+**Use bundled accident model** only when that local file exists; otherwise, it
+prompts you to upload a trusted `.pt` checkpoint. Accepted labels include
+`accident`, `crash`, `collision`, accident-evaluator classes such as
+`detected-injury`, `fire`, and `smoke`, and supported severity labels.
 
 The app samples frames according to the selected analysis profile. It plays
 the uploaded source video during review; creating a full annotated video is an
-optional export. Candidate overlays in exports are held briefly across
-sampled-frame gaps to reduce flicker. This visual smoothing does not add
-detections to the analysis results.
+optional export. Video overlays show severity-colored event boxes, subtle
+overlapping road-user outlines, and a single compact panel with event class,
+severity, confidence, and time to avoid overlapping labels. Brief detections
+are held across sampled-frame gaps to reduce flicker. This visual smoothing
+does not add detections to the analysis results. Severity comes from the
+model's labels and is not a validated assessment. Export uses bundled FFmpeg to
+encode higher-quality VP8/WebM in real-time mode, avoiding OpenCV's unsupported
+WebM tag warning. Export runs separately from the review layout so the source
+player remains stable while encoding.
 
 ## Command-line analysis
 

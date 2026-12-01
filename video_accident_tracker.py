@@ -66,7 +66,7 @@ SEVERITY_COLORS = {
     "CONFLICTING_MODEL_LABELS": (0, 140, 255),
 }
 ACCIDENT_CANDIDATE_COLOR = (35, 35, 235)
-ANNOTATION_HOLD_SECONDS = 0.15
+ANNOTATION_HOLD_SECONDS = 0.35
 
 
 class AnalysisError(Exception):
@@ -235,12 +235,15 @@ def _intersects(first: list[float], second: list[float]) -> bool:
     )
 
 
-def vehicles_in_candidate_region(frame_data: dict[str, Any]) -> list[dict[str, Any]]:
+def vehicles_in_candidate_region(
+    frame_data: dict[str, Any],
+) -> list[dict[str, Any]]:
     """Return vehicle-class tracks overlapping an accident-model box."""
     if frame_data["event_status"] != "ACCIDENT_CANDIDATE":
         return []
     event_boxes = [
-        detection["bbox_xyxy"] for detection in frame_data["accident_detections"]
+        detection["bbox_xyxy"]
+        for detection in frame_data["accident_detections"]
     ]
     return [
         tracked
@@ -326,15 +329,14 @@ def _draw_incident_panel(
     accent = SEVERITY_COLORS.get(severity, SEVERITY_COLORS["UNKNOWN"])
     if severity == "UNKNOWN":
         accent = ACCIDENT_CANDIDATE_COLOR
+    severity_label = severity.replace("_", " ")
     event_names = sorted(
         {
             _normalize_label(item["label"]).replace("_", " ").upper()
             for item in frame_data["accident_detections"]
         }
     )
-    event_name = event_names[0] if event_names else "ACCIDENT"
-    if len(event_names) > 1:
-        event_name = f"{event_name} +{len(event_names) - 1}"
+    event_name = ", ".join(event_names) if event_names else "ACCIDENT"
     best_score = max(
         (item["confidence"] for item in frame_data["accident_detections"]),
         default=0.0,
@@ -348,7 +350,7 @@ def _draw_incident_panel(
     max_characters = max(12, int((panel_width - 24) / (font_scale * 9)))
     lines = [
         _fit_panel_text(
-            f"ACCIDENT CANDIDATE | {severity}",
+            f"ACCIDENT CANDIDATE | {severity_label}",
             max_characters,
         ),
         _fit_panel_text(
@@ -397,41 +399,35 @@ def _draw_incident_panel(
 
 
 def draw_frame_annotations(image: Any, frame_data: dict[str, Any], cv2: Any) -> Any:
-    """Draw only tracked vehicles overlapping a detected accident region."""
+    """Draw event boxes with one compact panel to prevent text collisions."""
     height, width = image.shape[:2]
     is_candidate = frame_data["event_status"] == "ACCIDENT_CANDIDATE"
     if not is_candidate:
         return image
+    candidate_vehicles = vehicles_in_candidate_region(frame_data)
 
     severity = frame_data["severity"]
     severity_color = SEVERITY_COLORS.get(severity, SEVERITY_COLORS["UNKNOWN"])
     if severity == "UNKNOWN":
         severity_color = ACCIDENT_CANDIDATE_COLOR
-    for tracked in vehicles_in_candidate_region(frame_data):
-        box = tracked["bbox_xyxy"]
-        pixel_box = _pixel_box(box, width, height)
+    for detection in frame_data["accident_detections"]:
+        pixel_box = _pixel_box(detection["bbox_xyxy"], width, height)
         cv2.rectangle(
             image,
             pixel_box[:2],
             pixel_box[2:],
             severity_color,
-            3,
+            2,
         )
 
-        track_id = tracked["track_id"]
-        identity = f" #{track_id}" if track_id is not None else ""
-        label = (
-            f"{tracked['label'].upper()}{identity} | "
-            f"{tracked['confidence']:.2f}"
-        )
-        _outlined_text(
+    for tracked in candidate_vehicles:
+        pixel_box = _pixel_box(tracked["bbox_xyxy"], width, height)
+        cv2.rectangle(
             image,
-            label,
-            (pixel_box[0], max(15, pixel_box[1] - 6)),
-            cv2,
-            scale=min(0.5, max(0.34, width / 1300)),
-            color=(255, 255, 255),
-            thickness=1,
+            pixel_box[:2],
+            pixel_box[2:],
+            (220, 230, 235),
+            1,
         )
 
     _draw_incident_panel(image, frame_data, cv2)
@@ -475,6 +471,12 @@ def annotate_video(
         raise AnalysisError(
             "OpenCV is required to write an annotated video."
         ) from exc
+    try:
+        import imageio_ffmpeg
+    except ImportError as exc:
+        raise AnalysisError(
+            "imageio-ffmpeg is required to encode browser-compatible WebM."
+        ) from exc
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     frame_indices = [frame["frame_index"] for frame in analysis_frames]
@@ -487,7 +489,6 @@ def annotate_video(
         or frame_indices != sorted(frame_indices)
     ):
         raise AnalysisError("Analysis frames are not uniquely indexed.")
-
     capture = cv2.VideoCapture(str(video_path))
     if not capture.isOpened():
         capture.release()
@@ -502,7 +503,7 @@ def annotate_video(
         fps = float(capture.get(cv2.CAP_PROP_FPS))
         if not math.isfinite(fps) or fps <= 0:
             fps = 25.0
-        overlay_hold_frames = math.floor(fps * ANNOTATION_HOLD_SECONDS)
+        overlay_hold_frames = math.ceil(fps * ANNOTATION_HOLD_SECONDS)
         raw_frame_count = float(
             capture.get(getattr(cv2, "CAP_PROP_FRAME_COUNT", -1))
         )
@@ -511,14 +512,19 @@ def annotate_video(
             if math.isfinite(raw_frame_count) and raw_frame_count > 0
             else None
         )
-        writer = cv2.VideoWriter(
-            str(output_path),
-            cv2.VideoWriter_fourcc(*"VP80"),
-            fps,
+        writer = imageio_ffmpeg.write_frames(
+            output_path,
             (width, height),
+            pix_fmt_in="bgr24",
+            pix_fmt_out="yuv420p",
+            fps=fps,
+            quality=9,
+            codec="libvpx",
+            macro_block_size=1,
+            ffmpeg_log_level="error",
+            output_params=["-deadline", "realtime", "-cpu-used", "5"],
         )
-        if not writer.isOpened():
-            raise AnalysisError(f"Could not create annotated video: {output_path}")
+        writer.send(None)
 
         frame_index = 0
         active_candidate_frame = None
@@ -535,12 +541,14 @@ def annotate_video(
             elif frame_index > active_candidate_until:
                 active_candidate_frame = None
 
-            if active_candidate_frame is not None:
-                writer.write(
-                    draw_frame_annotations(image, active_candidate_frame, cv2)
-                )
-            else:
-                writer.write(image)
+            output_frame = (
+                draw_frame_annotations(image, active_candidate_frame, cv2)
+                if active_candidate_frame is not None
+                else image
+            )
+            if not output_frame.flags.c_contiguous:
+                output_frame = output_frame.copy()
+            writer.send(output_frame)
             frame_index += 1
             if progress_callback is not None and frame_index % max(
                 1, round(fps)
@@ -556,7 +564,7 @@ def annotate_video(
             progress_callback(frame_index, total_frames)
     finally:
         if writer is not None:
-            writer.release()
+            writer.close()
         capture.release()
 
 
@@ -570,8 +578,9 @@ def analyze_frames(
     iou: float = 0.45,
     image_size: int = 640,
     half_precision: bool = False,
+    track_road_users: bool = True,
 ) -> dict[str, Any]:
-    """Analyze each supplied frame without buffering the video."""
+    """Analyze supplied frames, optionally tracking road users across frames."""
     if not 0 <= confidence <= 1 or not 0 <= iou <= 1 or image_size <= 0:
         raise ValueError("Confidence, IoU, and image size are outside valid ranges.")
 
@@ -611,7 +620,7 @@ def analyze_frames(
 
         tracked_result = _run_model(
             vehicle_model,
-            "track",
+            "track" if track_road_users else "predict",
             frame.image,
             list(vehicle_classes),
             confidence,

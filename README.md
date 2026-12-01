@@ -15,6 +15,9 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m streamlit run streamlit_app.py
 ```
 
+For Streamlit Community Cloud, select Python 3.11. The root `packages.txt`
+installs the Linux runtime libraries required by OpenCV.
+
 Open `http://localhost:8501`. Choose Video or Image, upload the road media,
 select a road-user model, and upload a trusted accident-detection `.pt`
 checkpoint. Upload one image or a batch of up to 20 images (20 MB each, 100 MB

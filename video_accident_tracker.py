@@ -710,7 +710,8 @@ def _load_yolo(weights: str) -> Any:
         from ultralytics import YOLO
     except ImportError as exc:
         raise AnalysisError(
-            "Ultralytics is required. Install the tool's requirements.txt first."
+            "Could not import Ultralytics or one of its dependencies: "
+            f"{type(exc).__name__}: {exc}. Check the deployment environment."
         ) from exc
 
     weight_path = Path(weights).expanduser()

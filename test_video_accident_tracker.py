@@ -244,6 +244,17 @@ class VideoAccidentTrackerTests(unittest.TestCase):
             ):
                 _load_yolo("epoch90.pt")
 
+    def test_yolo_loader_reports_import_failure_reason(self):
+        with patch(
+            "builtins.__import__",
+            side_effect=ImportError("libGL.so.1: cannot open shared object file"),
+        ):
+            with self.assertRaisesRegex(
+                AnalysisError,
+                "ImportError: libGL.so.1: cannot open shared object file",
+            ):
+                _load_yolo("epoch90.pt")
+
     def test_classification_table_contains_only_candidate_region_vehicles(self):
         candidate = {
             "frame_index": 8,

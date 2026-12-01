@@ -922,6 +922,25 @@ class VideoAccidentTrackerTests(unittest.TestCase):
             app.file_uploader(key="uploaded_event_model")
         )
 
+    def test_bundled_model_is_selected_when_checkpoint_is_available(self):
+        app = AppTest.from_file(
+            str(Path(__file__).with_name("streamlit_app.py"))
+        )
+
+        app.run()
+
+        self.assertTrue(DEFAULT_EVENT_MODEL.is_file())
+        self.assertFalse(app.exception)
+        self.assertTrue(
+            app.checkbox(key="use_bundled_event_model").value
+        )
+        self.assertFalse(
+            any(
+                "No bundled accident model is installed" in element.value
+                for element in app.info
+            )
+        )
+
     def test_image_analysis_uses_prediction_without_cross_image_tracking(self):
         vehicle_model = FakeModel(
             {2: "car"},
@@ -965,6 +984,7 @@ class VideoAccidentTrackerTests(unittest.TestCase):
                     app.segmented_control(key="media_type").set_value(
                         "Image"
                     ).run()
+                    app.checkbox(key="use_bundled_event_model").uncheck().run()
                     app.file_uploader(key="uploaded_media").upload(
                         "road-scene.png",
                         image_buffer.tobytes(),
@@ -1032,6 +1052,7 @@ class VideoAccidentTrackerTests(unittest.TestCase):
             ):
                 app.run()
                 app.segmented_control(key="media_type").set_value("Image").run()
+                app.checkbox(key="use_bundled_event_model").uncheck().run()
                 uploader = app.file_uploader(key="uploaded_media")
                 uploader.upload("invalid.png", b"not an image")
                 uploader.upload("road-scene-1.png", image_buffer.tobytes())

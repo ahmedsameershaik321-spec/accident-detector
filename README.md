@@ -24,15 +24,15 @@ checkpoint. Upload one image or a batch of up to 20 images (20 MB each, 100 MB
 combined; 40 megapixels per image). Batch previews appear in a grid, with a
 separate full-resolution PNG download for each successful image. The road-user
 model defaults to `yolo26n.pt`; Ultralytics may download it the first time it
-is selected. An accident model is not included in this repository.
+is selected. The accident model is bundled in this repository.
 
-To use a local accident model instead of uploading it each run, place it at
-`models\accident_yolov8n-negative-best.pt`. Model files are excluded from Git,
-so no accident model is included in this repository. The web interface offers
-**Use bundled accident model** only when that local file exists; otherwise, it
-prompts you to upload a trusted `.pt` checkpoint. Accepted labels include
-`accident`, `crash`, `collision`, accident-evaluator classes such as
-`detected-injury`, `fire`, and `smoke`, and supported severity labels.
+The bundled `models\accident_yolov8n-best.pt` detects the single `Accident`
+class; it does not provide severity labels, so severity remains `UNKNOWN`.
+Other `.pt` files stay excluded from Git. To use a different event model,
+uncheck **Use bundled accident model** and upload a trusted checkpoint.
+Accepted event labels include `accident`, `crash`, `collision`,
+accident-evaluator classes such as `detected-injury`, `fire`, and `smoke`, and
+supported severity labels.
 
 The app samples frames according to the selected analysis profile. It plays
 the uploaded source video during review; creating a full annotated video is an

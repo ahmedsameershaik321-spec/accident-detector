@@ -15,7 +15,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 DEFAULT_EVENT_MODEL = (
     PROJECT_ROOT
     / "models"
-    / "accident_yolov8n-negative-best.pt"
+    / "accident_yolov8n-best.pt"
 )
 ROAD_USER_LABELS = {"person", "bicycle", "car", "motorcycle", "bus", "truck"}
 ACCIDENT_TRACK_LABELS = {"bicycle", "car", "motorcycle", "bus", "truck"}
@@ -831,7 +831,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--event-model",
         default=str(DEFAULT_EVENT_MODEL),
         help=(
-            "YOLO event weights (default: models/accident_yolov8n-negative-best.pt). "
+            "YOLO event weights (default: models/accident_yolov8n-best.pt). "
             "Recognized labels include accident/crash/collision, incident cues "
             "(detected-injury, fire, smoke), and low/medium/high severity."
         ),

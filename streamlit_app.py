@@ -341,6 +341,7 @@ def run_app() -> None:
                 use_bundled_model = st.checkbox(
                     "Use bundled accident model",
                     value=True,
+                    key="use_bundled_event_model",
                 )
             else:
                 st.info(

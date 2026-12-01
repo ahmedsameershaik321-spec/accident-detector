@@ -9,6 +9,7 @@ __pycache__/
 !.env.example
 
 *.pt
+!models/accident_yolov8n-best.pt
 *.onnx
 *.engine
 *.mp4
